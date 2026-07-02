@@ -1,0 +1,174 @@
+{
+  "name": "Photo Organizer — Rename, Sort & Backup",
+  "nodes": [
+    {
+      "id": "f1000001-0000-4a00-8000-000000000001",
+      "name": "Watch Raw Incoming folder",
+      "type": "n8n-nodes-base.googleDriveTrigger",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "notes": "Fires whenever a NEW file appears in your 'Raw Incoming' Google Drive folder. Checks every minute.",
+      "parameters": {
+        "event": "fileCreated",
+        "triggerOn": "specificFolder",
+        "folderToWatch": {
+          "__rl": true,
+          "mode": "list",
+          "value": "PASTE_RAW_INCOMING_FOLDER_ID",
+          "cachedResultName": "Raw Incoming"
+        },
+        "options": {},
+        "pollTimes": { "item": [ { "mode": "everyMinute" } ] }
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": { "id": "kcg18SklQFsRla9q", "name": "zayane@zayanestudio@gmail.com (20/06/26)" }
+      }
+    },
+    {
+      "id": "f1000002-0000-4a00-8000-000000000002",
+      "name": "Keep only photo files",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [220, 0],
+      "notes": "Only lets real photo files through (jpg, raw, cr2, nef, dng, etc). Anything else (e.g. a stray .txt or .xmp sidecar) is ignored.",
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "loose", "version": 2 },
+          "conditions": [
+            {
+              "id": "is-photo",
+              "leftValue": "={{ $json.name.toLowerCase() }}",
+              "rightValue": "\\.(jpe?g|png|tiff?|heic|webp|raw|cr2|cr3|nef|arw|dng|orf|rw2|raf|sr2|srw|pef|nrw)$",
+              "operator": { "type": "string", "operation": "regex" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f1000003-0000-4a00-8000-000000000003",
+      "name": "Build new file name",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 0],
+      "notes": "EDIT the two lines at the top before each shoot. Builds a name like 2026-07-02_JohnWedding_Main_DSC1234.CR2 and keeps the original file extension.",
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// ============================================================\n// EDIT THESE TWO LINES BEFORE EACH SHOOT\n// ============================================================\nconst clientName  = \"JohnWedding\";   // e.g. \"SmithFamily\", \"AcmeCorp\"\nconst sessionType = \"Main\";          // e.g. \"Wedding\", \"Portrait\", \"Engagement\"\n// ============================================================\n\n// The photo that was just added to Google Drive:\nconst originalName = $json.name;            // e.g. \"DSC1234.CR2\"\nconst fileId       = $json.id;\n\n// Today's date as YYYY-MM-DD (matches \"today's shoot\")\nconst date = new Date().toISOString().slice(0, 10);\n\n// Remove spaces / odd characters so the file name stays clean\nconst safe = (s) => String(s).trim().replace(/[^A-Za-z0-9]/g, '');\n\n// Final name:  2026-07-02_JohnWedding_Main_DSC1234.CR2\nconst newFileName = date + '_' + safe(clientName) + '_' + safe(sessionType) + '_' + originalName;\n\nreturn {\n  json: {\n    fileId: fileId,\n    originalName: originalName,\n    clientName: clientName,\n    sessionType: sessionType,\n    date: date,\n    newFileName: newFileName\n  }\n};"
+      }
+    },
+    {
+      "id": "f1000004-0000-4a00-8000-000000000004",
+      "name": "Copy → Organized folder",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [660, 0],
+      "onError": "continueRegularOutput",
+      "notes": "Makes a renamed copy of the photo inside your 'Organized' folder. If one file fails, the workflow keeps going (continue on error).",
+      "parameters": {
+        "resource": "file",
+        "operation": "copy",
+        "fileId": { "__rl": true, "mode": "id", "value": "={{ $json.fileId }}" },
+        "name": "={{ $json.newFileName }}",
+        "options": { "parents": ["PASTE_ORGANIZED_FOLDER_ID"] }
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": { "id": "kcg18SklQFsRla9q", "name": "zayane@zayanestudio@gmail.com (20/06/26)" }
+      }
+    },
+    {
+      "id": "f1000005-0000-4a00-8000-000000000005",
+      "name": "Copy → Backup folder",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [880, 0],
+      "onError": "continueRegularOutput",
+      "notes": "Makes a second renamed copy in your 'Backup' folder (ideally a different Drive/account) as a safety net.",
+      "parameters": {
+        "resource": "file",
+        "operation": "copy",
+        "fileId": { "__rl": true, "mode": "id", "value": "={{ $('Build new file name').item.json.fileId }}" },
+        "name": "={{ $('Build new file name').item.json.newFileName }}",
+        "options": { "parents": ["PASTE_BACKUP_FOLDER_ID"] }
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": { "id": "kcg18SklQFsRla9q", "name": "zayane@zayanestudio@gmail.com (20/06/26)" }
+      }
+    },
+    {
+      "id": "f1000006-0000-4a00-8000-000000000006",
+      "name": "Count photos & write message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 0],
+      "notes": "Runs once after all photos are done. Counts them and writes the summary line for the notification.",
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Runs ONCE after every photo has been processed\nconst count = $input.all().length;\n\n// Get the shoot details from the 'Build new file name' node\nconst info = $('Build new file name').first().json;\n\nconst message = '\\u2705 ' + count + ' photo(s) from ' + info.clientName +\n  ' (' + info.sessionType + ') \\u2014 ' + info.date +\n  ' have been organized and backed up.';\n\nreturn [{ json: { count: count, clientName: info.clientName, date: info.date, message: message } }];"
+      }
+    },
+    {
+      "id": "f1000007-0000-4a00-8000-000000000007",
+      "name": "Send notification email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1320, 0],
+      "onError": "continueRegularOutput",
+      "notes": "Emails you the summary. Swap this for a Telegram or Discord node if you prefer (see the setup tips).",
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "you@example.com",
+        "subject": "={{ $json.count }} photos organized — {{ $json.clientName }} ({{ $json.date }})",
+        "message": "={{ $json.message }}",
+        "options": {}
+      },
+      "credentials": {
+        "gmailOAuth2": { "id": "9gFXw0cRCETuJOca", "name": "zayane@zayanestudio.com (19/06/26)" }
+      }
+    },
+    {
+      "id": "f1000010-0000-4a00-8000-0000000000c1",
+      "name": "Sticky - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-40, -260],
+      "parameters": {
+        "width": 700,
+        "height": 210,
+        "color": 5,
+        "content": "## 📸 Photo Organizer\nDrop raw photos into your **Raw Incoming** Google Drive folder and this workflow will:\n1. Rename each one → `YYYY-MM-DD_Client_Session_Original`\n2. Copy it into your **Organized** folder\n3. Copy it into your **Backup** folder\n4. Email you a summary when the batch is done.\n\n**Before each shoot:** open the *Build new file name* node and edit the client + session lines."
+      }
+    },
+    {
+      "id": "f1000011-0000-4a00-8000-0000000000c2",
+      "name": "Sticky - Setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [700, -260],
+      "parameters": {
+        "width": 640,
+        "height": 210,
+        "color": 3,
+        "content": "### ⚠️ One-time setup\n- In the **3 Google Drive nodes**, use the folder dropdowns to pick your **Raw Incoming**, **Organized** and **Backup** folders (replaces the `PASTE_..._FOLDER_ID` placeholders).\n- In **Send notification email**, set your own email address.\n- Copy nodes are set to **continue on error**, so one bad file never stops the rest.\n- Optional: add a *Google Drive → Delete* node after Backup to empty Raw Incoming automatically."
+      }
+    }
+  ],
+  "connections": {
+    "Watch Raw Incoming folder": { "main": [[{ "node": "Keep only photo files", "type": "main", "index": 0 }]] },
+    "Keep only photo files": { "main": [[{ "node": "Build new file name", "type": "main", "index": 0 }]] },
+    "Build new file name": { "main": [[{ "node": "Copy → Organized folder", "type": "main", "index": 0 }]] },
+    "Copy → Organized folder": { "main": [[{ "node": "Copy → Backup folder", "type": "main", "index": 0 }]] },
+    "Copy → Backup folder": { "main": [[{ "node": "Count photos & write message", "type": "main", "index": 0 }]] },
+    "Count photos & write message": { "main": [[{ "node": "Send notification email", "type": "main", "index": 0 }]] }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Paris",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "pinData": {}
+}
